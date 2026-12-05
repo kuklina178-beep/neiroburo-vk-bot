@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 WELCOME_TEXT = (
     "Привет{name_part}! Я цифровой помощник студии «НЕЙРОБЮРО».\n\n"
     "Помогаю быстро подобрать решение и собрать заявку по 5 направлениям:\n"
-    "• Новогоднее ИИ-фото с Дедом Морозом (по 1–2 вашим фото)\n"
+    "• Ночное селфи Деда Мороза в вашей квартире (слово «ЧУДО»)\n"
     "• Чат-боты для бизнеса (ВК и Telegram)\n"
     "• Нейро-песня на заказ под любой повод\n"
     "• Дизайн и оформление соцсетей\n"
@@ -100,6 +100,9 @@ class BotEngine:
         elif text in SERVICE_BUTTONS:
             session.selected_service = text
             effective_text = f"Меня интересует услуга: {session.selected_service}"
+        elif "чудо" in normalized and not session.selected_service:
+            session.selected_service = "Фото с Дедом Морозом"
+            effective_text = f"Меня интересует ночное селфи Деда Мороза ({text})"
         else:
             effective_text = text
 

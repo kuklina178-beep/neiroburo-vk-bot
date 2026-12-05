@@ -238,9 +238,18 @@ class BotTests(unittest.TestCase):
         engine.handle_message({"message": {"from_id": 909, "peer_id": 909, "text": "У камина и ёлки"}}, "s3")
 
         self.assertEqual(len(self.vk.sent), 4)
-        self.assertIn("Дедом Морозом", self.vk.sent[0]["text"])
+        self.assertIn("Ночное селфи Деда Мороза", self.vk.sent[0]["text"])
         self.assertEqual(self.vk.sent[-1]["peer_id"], 555)
         self.assertIn("Фото с Дедом Морозом", self.vk.sent[-1]["text"])
+
+    def test_chudo_keyword_triggers_santa_selfie(self) -> None:
+        advisor = AIAdvisor()
+        engine = BotEngine(self.vk, advisor, self.store, admin_vk_id=555)
+        engine.handle_message({"message": {"from_id": 910, "peer_id": 910, "text": "ЧУДО"}}, "ch1")
+
+        self.assertEqual(len(self.vk.sent), 1)
+        self.assertIn("Ночное селфи Деда Мороза", self.vk.sent[0]["text"])
+        self.assertEqual(self.store.get_session(910).selected_service, "Фото с Дедом Морозом")
 
 
 if __name__ == "__main__":
