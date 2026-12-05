@@ -12,6 +12,7 @@ VK_API_BASE = "https://api.vk.com/method"
 MAX_VK_MESSAGE_LEN = 3800
 
 SERVICE_BUTTONS = (
+    "Фото с Дедом Морозом",
     "Чат-боты",
     "Нейро-песня",
     "Дизайн соцсетей",
@@ -39,6 +40,9 @@ def build_main_keyboard(one_time: bool = False) -> str:
     keyboard = {
         "one_time": one_time,
         "buttons": [
+            [
+                _make_button("Фото с Дедом Морозом", "primary", {"cmd": "service", "name": "Фото с Дедом Морозом"}),
+            ],
             [
                 _make_button("Чат-боты", "primary", {"cmd": "service", "name": "Чат-боты"}),
                 _make_button("Нейро-песня", "primary", {"cmd": "service", "name": "Нейро-песня"}),

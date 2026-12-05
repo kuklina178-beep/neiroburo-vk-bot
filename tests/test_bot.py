@@ -58,6 +58,7 @@ class BotTests(unittest.TestCase):
         self.assertEqual(
             labels,
             [
+                "Фото с Дедом Морозом",
                 "Чат-боты",
                 "Нейро-песня",
                 "Дизайн соцсетей",
@@ -228,6 +229,18 @@ class BotTests(unittest.TestCase):
         with patch("ai_advisor.post_form_json", side_effect=HttpError("401 unauthorized")):
             reply = advisor.generate_reply(session, "Нейро-песня")
         self.assertIn("поводу", reply)
+
+    def test_santa_photo_service_flow(self) -> None:
+        advisor = AIAdvisor()
+        engine = BotEngine(self.vk, advisor, self.store, admin_vk_id=555)
+        engine.handle_message({"message": {"from_id": 909, "peer_id": 909, "text": "Фото с Дедом Морозом"}}, "s1")
+        engine.handle_message({"message": {"from_id": 909, "peer_id": 909, "text": "Для дочки 5 лет"}}, "s2")
+        engine.handle_message({"message": {"from_id": 909, "peer_id": 909, "text": "У камина и ёлки"}}, "s3")
+
+        self.assertEqual(len(self.vk.sent), 4)
+        self.assertIn("Дедом Морозом", self.vk.sent[0]["text"])
+        self.assertEqual(self.vk.sent[-1]["peer_id"], 555)
+        self.assertIn("Фото с Дедом Морозом", self.vk.sent[-1]["text"])
 
 
 if __name__ == "__main__":
