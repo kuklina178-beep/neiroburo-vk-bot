@@ -11,7 +11,8 @@ from unittest.mock import patch
 from ai_advisor import AIAdvisor, HANDOFF_TOKEN, LEAD_TOKEN
 from bot_logic import BotEngine, HANDOFF_USER_TEXT, WELCOME_TEXT
 from config import load_settings
-from storage import ConversationStore
+from http_client import HttpError
+from storage import ConversationStore, UserSession
 from vk_client import build_main_keyboard, split_message_chunks
 
 
@@ -167,12 +168,66 @@ class BotTests(unittest.TestCase):
             "VK_GROUP_ID": "12345",
             "ADMIN_VK_ID": "67890",
             "OPENAI_API_KEY": "sk-test",
+            "GIGACHAT_AUTH_KEY": "abc123==",
+            "GIGACHAT_SCOPE": "GIGACHAT_API_PERS",
+            "GIGACHAT_MODEL": "GigaChat",
         }
         with patch.dict(os.environ, env, clear=True):
             settings = load_settings()
             self.assertEqual(settings.vk_group_id, 12345)
             self.assertEqual(settings.admin_vk_id, 67890)
             self.assertEqual(settings.openai_model, "gpt-4o-mini")
+            self.assertEqual(settings.gigachat_auth_key, "abc123==")
+            self.assertEqual(settings.gigachat_scope, "GIGACHAT_API_PERS")
+            self.assertEqual(settings.gigachat_model, "GigaChat")
+
+    def test_gigachat_oauth_caching_and_chat_reply(self) -> None:
+        advisor = AIAdvisor(
+            gigachat_auth_key="Basic MY_BASE64_KEY",
+            gigachat_scope="GIGACHAT_API_PERS",
+            gigachat_model="GigaChat",
+        )
+        session = UserSession(
+            user_id=707,
+            history=[{"role": "assistant", "content": "Приветствие"}],
+            paused_for_human=False,
+            selected_service="Нейро-песня",
+            fallback_step=0,
+        )
+
+        with patch("ai_advisor.post_form_json", return_value={"access_token": "tok-1", "expires_at": 9999999999000}) as mock_oauth, \
+             patch("ai_advisor.post_json", return_value={"choices": [{"message": {"content": "Расскажите о поводе!"}}]}) as mock_chat:
+            reply1 = advisor.generate_reply(session, "Хочу песню", user_name="Ольга")
+            reply2 = advisor.generate_reply(session, "На день рождения", user_name="Ольга")
+
+        self.assertEqual(reply1, "Расскажите о поводе!")
+        self.assertEqual(reply2, "Расскажите о поводе!")
+        # Token cached across both turns
+        self.assertEqual(mock_oauth.call_count, 1)
+        oauth_kwargs = mock_oauth.call_args.kwargs
+        self.assertFalse(oauth_kwargs["verify_ssl"])
+        self.assertEqual(oauth_kwargs["headers"]["Authorization"], "Basic MY_BASE64_KEY")
+
+        self.assertEqual(mock_chat.call_count, 2)
+        chat_kwargs = mock_chat.call_args.kwargs
+        self.assertFalse(chat_kwargs["verify_ssl"])
+        self.assertEqual(chat_kwargs["headers"]["Authorization"], "Bearer tok-1")
+        # Leading assistant greeting stripped before sending to GigaChat
+        sent_roles = [m["role"] for m in chat_kwargs["payload"]["messages"]]
+        self.assertEqual(sent_roles, ["system", "user"])
+
+    def test_gigachat_failure_falls_back_to_guided_brief(self) -> None:
+        advisor = AIAdvisor(gigachat_auth_key="BAD_KEY")
+        session = UserSession(
+            user_id=808,
+            history=[],
+            paused_for_human=False,
+            selected_service="",
+            fallback_step=0,
+        )
+        with patch("ai_advisor.post_form_json", side_effect=HttpError("401 unauthorized")):
+            reply = advisor.generate_reply(session, "Нейро-песня")
+        self.assertIn("поводу", reply)
 
 
 if __name__ == "__main__":

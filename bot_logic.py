@@ -112,7 +112,8 @@ class BotEngine:
             session.paused_for_human = True
 
         self.store.save_session(session, max_history=self.max_history_messages)
-        self.vk.send_message(peer_id, clean_reply, keyboard=self.keyboard_json)
+        if not self._safe_send_user(peer_id, clean_reply):
+            return
 
         if lead_ready or handoff_requested:
             reason = "Новая заявка (бриф собран)" if lead_ready else "Запрос специалиста от ИИ"
@@ -128,7 +129,7 @@ class BotEngine:
         welcome = WELCOME_TEXT.format(name_part=name_part)
         session.history.append({"role": "assistant", "content": welcome})
         self.store.save_session(session, max_history=self.max_history_messages)
-        self.vk.send_message(peer_id, welcome, keyboard=self.keyboard_json)
+        self._safe_send_user(peer_id, welcome)
 
     def _handle_handoff(self, session: UserSession, user_id: int, peer_id: int, trigger_text: str) -> None:
         session.paused_for_human = True
@@ -136,9 +137,17 @@ class BotEngine:
         session.history.append({"role": "assistant", "content": HANDOFF_USER_TEXT})
         self.store.save_session(session, max_history=self.max_history_messages)
 
-        self.vk.send_message(peer_id, HANDOFF_USER_TEXT, keyboard=self.keyboard_json)
+        self._safe_send_user(peer_id, HANDOFF_USER_TEXT)
         user_name = self._fetch_user_name(user_id)
         self._notify_admin(user_id, user_name, session, reason="Клиент нажал «Позвать специалиста»")
+
+    def _safe_send_user(self, peer_id: int, text: str) -> bool:
+        try:
+            self.vk.send_message(peer_id, text, keyboard=self.keyboard_json)
+            return True
+        except VKApiError as exc:
+            logger.error("Failed to reply to peer_id=%s: %s", peer_id, exc)
+            return False
 
     def _notify_admin(self, user_id: int, user_name: str, session: UserSession, reason: str) -> None:
         if not self.admin_vk_id:

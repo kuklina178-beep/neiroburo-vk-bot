@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Tuple
+import time
+from typing import Dict, List, Optional, Tuple
+import uuid
 
-from http_client import HttpError, post_json
+from http_client import HttpError, post_form_json, post_json
 from storage import UserSession
 
 logger = logging.getLogger(__name__)
 
 LEAD_TOKEN = "[LEAD_READY]"
 HANDOFF_TOKEN = "[HANDOFF]"
+
+GIGACHAT_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+GIGACHAT_CHAT_URL = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
 
 SYSTEM_PROMPT = """Ты — вежливый, живой и умный ИИ-консультант студии «НЕЙРОБЮРО» (сообщество ВКонтакте).
 Твоя задача — помочь клиенту разобраться с услугами и аккуратно собрать короткий бриф для специалиста.
@@ -100,25 +105,116 @@ class FallbackBriefAdvisor:
 
 
 class AIAdvisor:
-    """Generates replies via an OpenAI-compatible Chat Completions endpoint."""
+    """Generates replies via GigaChat API or an OpenAI-compatible Chat Completions endpoint."""
 
     def __init__(
         self,
         api_key: str = "",
         base_url: str = "https://api.openai.com/v1",
         model: str = "gpt-4o-mini",
+        gigachat_auth_key: str = "",
+        gigachat_scope: str = "GIGACHAT_API_PERS",
+        gigachat_model: str = "GigaChat",
     ) -> None:
         self.api_key = api_key.strip()
         self.base_url = base_url.strip().rstrip("/") or "https://api.openai.com/v1"
         self.model = model.strip() or "gpt-4o-mini"
+        self.gigachat_auth_key = self._normalize_basic_key(gigachat_auth_key)
+        self.gigachat_scope = gigachat_scope.strip() or "GIGACHAT_API_PERS"
+        self.gigachat_model = gigachat_model.strip() or "GigaChat"
+        self._gigachat_token: Optional[str] = None
+        self._gigachat_expires_at: float = 0.0
         self.fallback = FallbackBriefAdvisor()
+
+    @staticmethod
+    def _normalize_basic_key(raw_key: str) -> str:
+        cleaned = raw_key.strip()
+        if cleaned.lower().startswith("basic "):
+            return cleaned[6:].strip()
+        return cleaned
 
     def generate_reply(self, session: UserSession, user_text: str, user_name: str = "") -> str:
         """Generate an assistant response for the user's message."""
-        if not self.api_key:
-            return self.fallback.generate_reply(session, user_text)
-
         messages = self._build_messages(session, user_text, user_name)
+
+        if self.gigachat_auth_key:
+            reply = self._try_gigachat(messages)
+            if reply:
+                return reply
+
+        if self.api_key:
+            reply = self._try_openai_compatible(messages)
+            if reply:
+                return reply
+
+        return self.fallback.generate_reply(session, user_text)
+
+    def _get_gigachat_token(self, force_refresh: bool = False) -> str:
+        now = time.time()
+        if not force_refresh and self._gigachat_token and now < self._gigachat_expires_at - 60.0:
+            return self._gigachat_token
+
+        headers = {
+            "Accept": "application/json",
+            "RqUID": str(uuid.uuid4()),
+            "Authorization": f"Basic {self.gigachat_auth_key}",
+        }
+        response = post_form_json(
+            GIGACHAT_OAUTH_URL,
+            data={"scope": self.gigachat_scope},
+            headers=headers,
+            timeout=20.0,
+            verify_ssl=False,
+        )
+        token = str(response.get("access_token") or "").strip()
+        if not token:
+            raise HttpError("GigaChat OAuth response missing access_token")
+
+        raw_expires = response.get("expires_at")
+        if isinstance(raw_expires, (int, float)) and raw_expires > 0:
+            # Sber returns expires_at in milliseconds since epoch
+            self._gigachat_expires_at = raw_expires / 1000.0 if raw_expires > 1e12 else float(raw_expires)
+        else:
+            self._gigachat_expires_at = now + 1500.0
+        self._gigachat_token = token
+        return token
+
+    def _try_gigachat(self, messages: List[Dict[str, str]]) -> Optional[str]:
+        for attempt in range(2):
+            try:
+                token = self._get_gigachat_token(force_refresh=(attempt == 1))
+                payload = {
+                    "model": self.gigachat_model,
+                    "messages": messages,
+                    "temperature": 0.5,
+                    "max_tokens": 450,
+                }
+                headers = {
+                    "Accept": "application/json",
+                    "Authorization": f"Bearer {token}",
+                }
+                response = post_json(
+                    GIGACHAT_CHAT_URL,
+                    payload=payload,
+                    headers=headers,
+                    timeout=30.0,
+                    verify_ssl=False,
+                )
+                content = self._extract_choice_text(response)
+                if content:
+                    return content
+            except HttpError as exc:
+                if attempt == 0 and "HTTP 401" in str(exc):
+                    self._gigachat_token = None
+                    continue
+                logger.warning("GigaChat endpoint failed, falling back: %s", exc)
+                break
+            except (AttributeError, TypeError, KeyError) as exc:
+                logger.warning("Unexpected GigaChat response format, falling back: %s", exc)
+                break
+        return None
+
+    def _try_openai_compatible(self, messages: List[Dict[str, str]]) -> Optional[str]:
         payload = {
             "model": self.model,
             "messages": messages,
@@ -129,15 +225,19 @@ class AIAdvisor:
 
         try:
             response = post_json(f"{self.base_url}/chat/completions", payload=payload, headers=headers)
-            choices = response.get("choices")
-            if isinstance(choices, list) and choices:
-                content = choices[0].get("message", {}).get("content", "")
-                if isinstance(content, str) and content.strip():
-                    return content.strip()
+            return self._extract_choice_text(response)
         except (HttpError, AttributeError, TypeError, KeyError) as exc:
-            logger.warning("AI endpoint failed, falling back to guided brief: %s", exc)
+            logger.warning("OpenAI-compatible endpoint failed, falling back: %s", exc)
+        return None
 
-        return self.fallback.generate_reply(session, user_text)
+    @staticmethod
+    def _extract_choice_text(response: Dict[str, object]) -> Optional[str]:
+        choices = response.get("choices")
+        if isinstance(choices, list) and choices:
+            content = choices[0].get("message", {}).get("content", "")
+            if isinstance(content, str) and content.strip():
+                return content.strip()
+        return None
 
     @staticmethod
     def _build_messages(session: UserSession, user_text: str, user_name: str) -> List[Dict[str, str]]:
@@ -148,10 +248,17 @@ class AIAdvisor:
             system_parts.append(f"Клиент уже выбрал направление: {session.selected_service}.")
 
         messages: List[Dict[str, str]] = [{"role": "system", "content": "\n\n".join(system_parts)}]
+        seen_user = False
         for item in session.history:
             role = item.get("role")
             content = item.get("content")
-            if role in ("user", "assistant") and isinstance(content, str) and content.strip():
-                messages.append({"role": role, "content": content})
+            if role not in ("user", "assistant") or not isinstance(content, str) or not content.strip():
+                continue
+            # Ensure conversation turns after system always begin with a user message (required by GigaChat).
+            if not seen_user and role == "assistant":
+                continue
+            if role == "user":
+                seen_user = True
+            messages.append({"role": role, "content": content})
         messages.append({"role": "user", "content": user_text})
         return messages

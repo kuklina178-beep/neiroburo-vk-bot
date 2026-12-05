@@ -31,6 +31,9 @@ def run_bot() -> None:
         api_key=settings.openai_api_key,
         base_url=settings.openai_base_url,
         model=settings.openai_model,
+        gigachat_auth_key=settings.gigachat_auth_key,
+        gigachat_scope=settings.gigachat_scope,
+        gigachat_model=settings.gigachat_model,
     )
     engine = BotEngine(
         vk_client=vk,
@@ -40,8 +43,12 @@ def run_bot() -> None:
         max_history_messages=settings.max_history_messages,
     )
 
-    if not settings.openai_api_key:
-        logger.warning("OPENAI_API_KEY is empty; running in guided fallback brief mode.")
+    if settings.gigachat_auth_key:
+        logger.info("Using GigaChat API (model=%s, scope=%s)", settings.gigachat_model, settings.gigachat_scope)
+    elif settings.openai_api_key:
+        logger.info("Using OpenAI-compatible API (model=%s, base_url=%s)", settings.openai_model, settings.openai_base_url)
+    else:
+        logger.warning("No AI credentials set; running in guided fallback brief mode.")
 
     logger.info("Starting Neiroburo VK bot for group_id=%s", settings.vk_group_id)
 
